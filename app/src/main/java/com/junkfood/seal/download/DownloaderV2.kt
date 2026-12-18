@@ -186,7 +186,10 @@ class DownloaderV2Impl(private val appContext: Context) : DownloaderV2, KoinComp
             return true
         }
 
-        task.cancelImpl()
+        if (!task.cancelImpl()) {
+            taskStateMap.remove(task)
+            return true
+        }
         // Keep the canceled row until its coroutine has fully unwound. The download
         // implementation performs blocking work, so cancel() alone is not a join.
         activeState.job.invokeOnCompletion {

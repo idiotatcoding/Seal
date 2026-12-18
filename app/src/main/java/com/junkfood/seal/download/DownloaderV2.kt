@@ -180,10 +180,22 @@ class DownloaderV2Impl(private val appContext: Context) : DownloaderV2, KoinComp
     override fun remove(task: Task): Boolean {
         val currentState = taskStateMap[task] ?: return false
         // Removing a task must not orphan its coroutine or yt-dlp process.
-        if (currentState.downloadState is DownloadState.Cancelable) {
-            task.cancelImpl()
+        val activeState = currentState.downloadState as? DownloadState.Cancelable
+        if (activeState == null) {
+            taskStateMap.remove(task)
+            return true
         }
-        taskStateMap.remove(task)
+
+        task.cancelImpl()
+        // Keep the canceled row until its coroutine has fully unwound. The download
+        // implementation performs blocking work, so cancel() alone is not a join.
+        activeState.job.invokeOnCompletion {
+            scope.launch {
+                if (taskStateMap[task]?.downloadState is Canceled) {
+                    taskStateMap.remove(task)
+                }
+            }
+        }
         return true
     }
 
@@ -266,12 +278,15 @@ class DownloaderV2Impl(private val appContext: Context) : DownloaderV2, KoinComp
                         taskKey = id,
                     )
                     .onSuccess {
+                        if (downloadState !is FetchingInfo) return@onSuccess
                         info = it
                         viewState = Task.ViewState.fromVideoInfo(it)
                         downloadState = ReadyWithInfo
                     }
                     .onFailure { throwable ->
-                        if (throwable is YoutubeDL.CanceledException) {
+                        if (throwable is YoutubeDL.CanceledException ||
+                            downloadState !is FetchingInfo
+                        ) {
                             return@onFailure
                         }
                         task.downloadState = Error(throwable = throwable, action = FetchInfo)
@@ -320,6 +335,7 @@ class DownloaderV2Impl(private val appContext: Context) : DownloaderV2, KoinComp
                         },
                     )
                     .onSuccess { pathList ->
+                        if (downloadState !is Running) return@onSuccess
                         downloadState = Completed(pathList.firstOrNull())
 
                         val text =
@@ -345,7 +361,9 @@ class DownloaderV2Impl(private val appContext: Context) : DownloaderV2, KoinComp
                         }
                     }
                     .onFailure { throwable ->
-                        if (throwable is YoutubeDL.CanceledException) {
+                        if (throwable is YoutubeDL.CanceledException ||
+                            downloadState !is Running
+                        ) {
                             return@onFailure
                         }
                         downloadState = Error(throwable = throwable, action = Download)
@@ -442,7 +460,9 @@ class DownloaderV2Impl(private val appContext: Context) : DownloaderV2, KoinComp
                         }
                     }
                     .onFailure { throwable ->
-                        if (throwable is YoutubeDL.CanceledException) {
+                        if (throwable is YoutubeDL.CanceledException ||
+                            downloadState !is Running
+                        ) {
                             return@onFailure
                         }
                         downloadState = Error(throwable = throwable, action = Download)
@@ -454,6 +474,7 @@ class DownloaderV2Impl(private val appContext: Context) : DownloaderV2, KoinComp
                         )
                     }
                     .onSuccess {
+                        if (downloadState !is Running) return@onSuccess
                         downloadState = Completed(null)
 
                         val text = appContext.getString(R.string.status_completed)

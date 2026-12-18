@@ -100,17 +100,19 @@ class DownloaderV2Impl(private val appContext: Context) : DownloaderV2, KoinComp
     private val snapshotFlow = snapshotFlow { taskStateMap.toMap() }
 
     init {
-        scope.launch(Dispatchers.Default) {
-            snapshotFlow
-                .onEach { doYourWork() }
-                .map { it.countRunning() }
-                .distinctUntilChanged()
-                .collect { if (it > 0) App.startService() else App.stopService() }
-        }
-
+        // Restore the persisted queue before either scheduling work or writing a new backup.
+        // Separate launch blocks can race: the backup collector may persist the empty initial
+        // map before enqueueFromBackup() has read the previous session.
         scope.launch(Dispatchers.IO) {
-            // don't write before we read
             enqueueFromBackup()
+
+            launch(Dispatchers.Default) {
+                snapshotFlow
+                    .onEach { doYourWork() }
+                    .map { it.countRunning() }
+                    .distinctUntilChanged()
+                    .collect { if (it > 0) App.startService() else App.stopService() }
+            }
 
             snapshotFlow
                 .map { it.filter { it.value.downloadState !is Completed } }

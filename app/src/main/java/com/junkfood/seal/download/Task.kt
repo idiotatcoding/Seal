@@ -9,19 +9,19 @@ import com.junkfood.seal.util.VideoInfo
 import com.junkfood.seal.util.toHttpsUrl
 import kotlinx.coroutines.Job
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.Transient
 import kotlin.math.roundToInt
+import java.security.MessageDigest
 
-private val TypeInfo.id: String
-    get() =
-        when (this) {
-            is TypeInfo.CustomCommand -> "${template.id}_${template.name}"
-            is TypeInfo.Playlist -> "$index"
-            TypeInfo.URL -> ""
-        }
-
-private fun makeId(url: String, type: TypeInfo, preferences: DownloadUtil.DownloadPreferences): String =
-    "${url}_${type.id}_${preferences.hashCode()}"
+private fun makeId(url: String, type: TypeInfo, preferences: DownloadUtil.DownloadPreferences): String {
+    val identity = listOf(url, Json.encodeToString(type), Json.encodeToString(preferences))
+        .joinToString(separator = "\u0000")
+    val digest = MessageDigest.getInstance("SHA-256")
+        .digest(identity.toByteArray(Charsets.UTF_8))
+    return digest.joinToString(separator = "") { byte -> "%02x".format(byte) }
+}
 
 @Serializable
 data class Task(

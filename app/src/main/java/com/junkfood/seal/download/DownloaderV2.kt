@@ -159,12 +159,17 @@ class DownloaderV2Impl(private val appContext: Context) : DownloaderV2, KoinComp
     }
 
     override fun enqueue(task: Task) {
-        taskStateMap +=
-            task to Task.State(Idle, null, Task.ViewState(url = task.url, title = task.url))
+        if (task !in taskStateMap) {
+            taskStateMap[task] =
+                Task.State(Idle, null, Task.ViewState(url = task.url, title = task.url))
+        }
     }
 
     override fun enqueue(task: Task, state: Task.State) {
-        taskStateMap += task to state
+        // Enqueue must not replace an existing task's live state or Job handle.
+        if (task !in taskStateMap) {
+            taskStateMap[task] = state
+        }
     }
 
     /**
@@ -260,8 +265,8 @@ class DownloaderV2Impl(private val appContext: Context) : DownloaderV2, KoinComp
                     )
                     .onSuccess {
                         info = it
-                        downloadState = ReadyWithInfo
                         viewState = Task.ViewState.fromVideoInfo(it)
+                        downloadState = ReadyWithInfo
                     }
                     .onFailure { throwable ->
                         if (throwable is YoutubeDL.CanceledException) {

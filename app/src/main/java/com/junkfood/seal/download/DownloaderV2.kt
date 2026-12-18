@@ -178,11 +178,13 @@ class DownloaderV2Impl(private val appContext: Context) : DownloaderV2, KoinComp
      * @return true if the task was removed
      */
     override fun remove(task: Task): Boolean {
-        if (taskStateMap.contains(task)) {
-            taskStateMap.remove(task)
-            return true
+        val currentState = taskStateMap[task] ?: return false
+        // Removing a task must not orphan its coroutine or yt-dlp process.
+        if (currentState.downloadState is DownloadState.Cancelable) {
+            task.cancelImpl()
         }
-        return false
+        taskStateMap.remove(task)
+        return true
     }
 
     override fun cancel(task: Task): Boolean = task.cancelImpl()
@@ -364,15 +366,16 @@ class DownloaderV2Impl(private val appContext: Context) : DownloaderV2, KoinComp
     private fun Task.cancelImpl(): Boolean {
         when (val preState = downloadState) {
             is DownloadState.Cancelable -> {
-                val res = YoutubeDL.destroyProcessById(preState.taskId)
-                if (res) {
-                    preState.job.cancel()
-                    val progress = if (preState is Running) preState.progress else null
-                    NotificationUtil.cancelNotification(notificationId)
-                    downloadState =
-                        DownloadState.Canceled(action = preState.action, progress = progress)
-                }
-                return res
+                // A process may already have exited while its coroutine is still unwinding.
+                // Always cancel the coroutine and transition the task, even if yt-dlp reports
+                // that there was no process left to destroy.
+                runCatching { YoutubeDL.destroyProcessById(preState.taskId) }
+                preState.job.cancel()
+                val progress = if (preState is Running) preState.progress else null
+                NotificationUtil.cancelNotification(notificationId)
+                downloadState =
+                    DownloadState.Canceled(action = preState.action, progress = progress)
+                return true
             }
             Idle -> {
                 downloadState = DownloadState.Canceled(action = FetchInfo)
@@ -393,7 +396,10 @@ class DownloaderV2Impl(private val appContext: Context) : DownloaderV2, KoinComp
             is DownloadState.Restartable -> {
                 downloadState =
                     when (preState.action) {
-                        Download -> ReadyWithInfo
+                        // Custom commands execute directly and do not have VideoInfo to resume
+                        // from; restoring them as ReadyWithInfo would violate download()'s
+                        // precondition and leave the queue stuck.
+                        Download -> if (type is TypeInfo.CustomCommand) Idle else ReadyWithInfo
                         FetchInfo -> Idle
                     }
             }
